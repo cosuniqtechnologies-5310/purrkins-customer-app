@@ -16,7 +16,7 @@ function extractCustomerId(request: Request, url: URL): string | null {
     const secrets = [
       process.env.SHOPIFY_API_SECRET,
       "s3cr3t",
-      "c48f3f570d623330d23274556ccc823f",
+      "d8c272f05bd6113b7839b0b6e2fa136d",
     ].filter(Boolean) as string[];
 
     for (const secret of secrets) {
