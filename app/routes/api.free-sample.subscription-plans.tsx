@@ -3,7 +3,7 @@ import prisma from "../db.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
-  const shop = url.searchParams.get("shop") || "purrkins-mhrlfymw.myshopify.com";
+  const shop = url.searchParams.get("shop") || "purrkins-new-iejue1b0.myshopify.com";
 
   try {
     const plans = await prisma.subscriptionPlan.findMany({

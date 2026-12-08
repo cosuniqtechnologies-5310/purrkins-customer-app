@@ -27,6 +27,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           "Content-Length": chunkSize.toString(),
           "Content-Type": "video/mp4",
           "Cache-Control": "public, max-age=31536000",
+          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "cross-origin",
         },
       });
     }
@@ -38,6 +40,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         "Content-Length": stat.size.toString(),
         "Accept-Ranges": "bytes",
         "Cache-Control": "public, max-age=31536000",
+        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "cross-origin",
       },
     });
   } catch (error) {

@@ -198,6 +198,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   const isPopup = url.searchParams.get("popup") === "true";
+  const appOrigin = (process.env.SHOPIFY_APP_URL || "https://purrkinsnew.duckdns.org").replace(/\/$/, "");
 
   const liquidTemplate = `
     ${getLoaderHtml(false)}
@@ -270,7 +271,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       }
       .pk-login-right {
         flex: 1.2;
-        background-image: url('/apps/purrkins/login-images.png');
+        background-image: url('${appOrigin}/api/free-sample/login-images.png');
         background-size: contain;
         background-position: center;
         background-repeat: no-repeat;

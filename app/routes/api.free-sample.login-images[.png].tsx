@@ -10,6 +10,8 @@ export const loader = async () => {
       headers: {
         "Content-Type": "image/png",
         "Cache-Control": "public, max-age=31536000",
+        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "cross-origin",
       },
     });
   } catch (error) {

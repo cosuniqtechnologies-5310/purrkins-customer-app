@@ -1,4 +1,6 @@
-export const getLoaderHtml = (visibleByDefault = true) => `
+export const getLoaderHtml = (visibleByDefault = true) => {
+  const appOrigin = (process.env.SHOPIFY_APP_URL || "https://purrkinsnew.duckdns.org").replace(/\/$/, "");
+  return `
   <div class="pk-loader-overlay${visibleByDefault ? "" : " pk-loader-hidden"}" id="pk-loader-overlay">
     <div class="pk-loader-inner">
       <div class="pk-loader-cat-fallback" id="pk-loader-fallback">
@@ -26,11 +28,11 @@ export const getLoaderHtml = (visibleByDefault = true) => `
         <div class="pk-loader-brand">PURRKINS</div>
         <div class="pk-loader-caption">Loading kitten's dashboard...</div>
       </div>
-      <video class="pk-loader-video pk-loader-desktop" autoplay loop muted playsinline preload="auto">
-        <source src="/apps/purrkins/desktop-loader.mp4" type="video/mp4">
+      <video class="pk-loader-video pk-loader-desktop" autoplay loop muted playsinline preload="auto" crossorigin="anonymous">
+        <source src="${appOrigin}/api/free-sample/desktop-loader.mp4" type="video/mp4">
       </video>
-      <video class="pk-loader-video pk-loader-mobile" autoplay loop muted playsinline preload="auto">
-        <source src="/apps/purrkins/mobile-loader.mp4" type="video/mp4">
+      <video class="pk-loader-video pk-loader-mobile" autoplay loop muted playsinline preload="auto" crossorigin="anonymous">
+        <source src="${appOrigin}/api/free-sample/mobile-loader.mp4" type="video/mp4">
       </video>
     </div>
   </div>
@@ -246,3 +248,4 @@ export const getLoaderHtml = (visibleByDefault = true) => `
     })();
   </script>
 `;
+};
