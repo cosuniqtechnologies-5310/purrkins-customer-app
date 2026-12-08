@@ -43,7 +43,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
 
   const url = new URL(request.url);
-  const shop = url.searchParams.get("shop") || "purrkins-mhrlfymw.myshopify.com";
+  const shop = url.searchParams.get("shop") || "purrkins-new-iejue1b0.myshopify.com";
 
   const numericId = customerId.split("/").pop();
   const subs = await prisma.subscription.findMany({

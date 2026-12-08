@@ -3,11 +3,15 @@ import prisma from "../db.server";
 import jwt from "jsonwebtoken";
 import { appCache } from "../cache.server";
 
+let resolvedShopDomain = "purrkins-new-iejue1b0.myshopify.com";
+
 // Helper: get shop session
-async function getShopSession() {
-  return prisma.session.findFirst({
-    where: { shop: "purrkins-mhrlfymw.myshopify.com", isOnline: false }
-  });
+async function getShopSession(shopParam?: string | null) {
+  const session = shopParam
+    ? await prisma.session.findFirst({ where: { shop: shopParam, isOnline: false } })
+    : await prisma.session.findFirst({ where: { isOnline: false } });
+  if (session?.shop) resolvedShopDomain = session.shop;
+  return session;
 }
 
 // Helper: verify JWT and get customerId
@@ -21,7 +25,7 @@ function verifyToken(token: string | null): string | null {
 
 // Helper: call Shopify Admin REST
 async function shopifyRest(accessToken: string, path: string, method: string, body?: object) {
-  const res = await fetch(`https://purrkins-mhrlfymw.myshopify.com/admin/api/2026-07${path}`, {
+  const res = await fetch(`https://${resolvedShopDomain}/admin/api/2026-07${path}`, {
     method,
     headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": accessToken },
     body: body ? JSON.stringify(body) : undefined
@@ -32,7 +36,7 @@ async function shopifyRest(accessToken: string, path: string, method: string, bo
 
 // Helper: call Shopify Admin GraphQL
 async function shopifyGql(accessToken: string, query: string, variables?: object) {
-  const res = await fetch("https://purrkins-mhrlfymw.myshopify.com/admin/api/2026-07/graphql.json", {
+  const res = await fetch(`https://${resolvedShopDomain}/admin/api/2026-07/graphql.json`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": accessToken },
     body: JSON.stringify({ query, variables })
@@ -166,7 +170,7 @@ async function handleRequest(request: Request) {
     });
   }
 
-  const shopSession = await getShopSession();
+  const shopSession = await getShopSession(url.searchParams.get("shop"));
   if (!shopSession?.accessToken) {
     return new Response(JSON.stringify({ success: false, error: "Shop session not found" }), {
       status: 500, headers: { "Content-Type": "application/json" }
@@ -769,7 +773,7 @@ async function handleRequest(request: Request) {
       const orderIdOrName = String(body.order_id || body.orderId || body.order_name || body.orderName || "").trim();
       const reason = String(body.reason || "Customer requested refund via dashboard").trim();
       const note = String(body.note || "").trim();
-      const shopSession = await getShopSession();
+      const shopSession = await getShopSession(url.searchParams.get("shop"));
 
       if (!orderIdOrName) {
         return json({ success: false, error: "Order ID or order number is required" }, 400);

@@ -115,7 +115,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   let shop = url.searchParams.get("shop");
   if (!shop) {
     const session = await prisma.session.findFirst({ where: { isOnline: false } });
-    shop = session?.shop || "purrkins-mhrlfymw.myshopify.com";
+    shop = session?.shop || "purrkins-new-iejue1b0.myshopify.com";
   }
 
   try {
@@ -278,7 +278,7 @@ export async function action({ request }: ActionFunctionArgs) {
 
   // App proxy adds shop query parameter automatically
   const url = new URL(request.url);
-  const shop = url.searchParams.get("shop") || "purrkins-mhrlfymw.myshopify.com";
+  const shop = url.searchParams.get("shop") || "purrkins-new-iejue1b0.myshopify.com";
 
   if (!rawProductId || !rating) {
     return Response.json({ error: "Product ID and rating are required" }, { status: 400 });

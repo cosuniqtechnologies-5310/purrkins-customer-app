@@ -111,31 +111,53 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     let graphqlClient = admin;
     if (!graphqlClient) {
       console.log("Admin from appProxy is undefined. Trying unauthenticated.admin...");
-      const shop = url.searchParams.get("shop");
+      let shop = url.searchParams.get("shop");
+      if (!shop) {
+        const offlineSession = await prisma.session.findFirst({ where: { isOnline: false } });
+        shop = offlineSession?.shop || "purrkins-new-iejue1b0.myshopify.com";
+      }
       if (shop) {
         try {
           const { admin: unauthAdmin } = await unauthenticated.admin(shop);
           graphqlClient = unauthAdmin;
         } catch (e) {
-          console.error("Failed to get unauthenticated admin:", e);
+          console.error("Failed to get unauthenticated admin for shop:", shop, e);
         }
       }
     }
 
     if (!graphqlClient) {
-      return new Response(JSON.stringify({ success: false, error: "App not fully installed. Merchant needs to open the app in Shopify admin." }), { status: 500 });
+      return new Response(JSON.stringify({ success: false, error: "App not fully installed. Merchant needs to open the app in Shopify admin." }), { status: 500, headers: { "Content-Type": "application/json" } });
     }
     
-    const searchRes = await graphqlClient.graphql(`
-      query {
-        customers(first: 5, query: "email:${email}") {
-          edges { node { id email firstName lastName } }
+    let searchData: any;
+    try {
+      const searchRes = await graphqlClient.graphql(`
+        query {
+          customers(first: 5, query: "email:${email}") {
+            edges { node { id email firstName lastName } }
+          }
         }
-      }
-    `);
-    const searchData = await searchRes.json();
+      `);
+      searchData = await searchRes.json();
+    } catch (gqlErr: any) {
+      console.error("=== LOGIN GRAPHQL ERROR ===", gqlErr);
+      return new Response(JSON.stringify({ success: false, error: gqlErr?.message || "Failed to query Shopify customer" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+
+    if (searchData?.errors && searchData.errors.length > 0) {
+      console.error("=== LOGIN GRAPHQL ERRORS ===", JSON.stringify(searchData.errors, null, 2));
+      return new Response(JSON.stringify({ success: false, error: searchData.errors[0]?.message || "Shopify GraphQL error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+
     console.log("=== LOGIN SEARCH RESULT ===", JSON.stringify(searchData?.data?.customers?.edges, null, 2));
-    const customerEdge = searchData.data.customers.edges[0];
+    const customerEdge = searchData?.data?.customers?.edges?.[0];
     
     let customerId;
     let customerFirstName = "";
@@ -159,10 +181,23 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         variables: { input: { email } }
       });
       const createData = await createRes.json();
-      console.log("Create customer result:", JSON.stringify(createData?.data?.customerCreate, null, 2));
-      customerId = createData.data?.customerCreate?.customer?.id;
-      customerFirstName = createData.data?.customerCreate?.customer?.firstName || "";
-      customerLastName = createData.data?.customerCreate?.customer?.lastName || "";
+      console.log("Create customer result:", JSON.stringify(createData?.data?.customerCreate || createData?.errors, null, 2));
+      if (createData?.errors?.length > 0) {
+        return new Response(JSON.stringify({ success: false, error: createData.errors[0]?.message || "Failed to create customer" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+      customerId = createData?.data?.customerCreate?.customer?.id;
+      customerFirstName = createData?.data?.customerCreate?.customer?.firstName || "";
+      customerLastName = createData?.data?.customerCreate?.customer?.lastName || "";
+      if (!customerId) {
+        const userErr = createData?.data?.customerCreate?.userErrors?.[0]?.message || "Could not create customer account";
+        return new Response(JSON.stringify({ success: false, error: userErr }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
     }
 
     console.log("Final customerId for JWT:", customerId);

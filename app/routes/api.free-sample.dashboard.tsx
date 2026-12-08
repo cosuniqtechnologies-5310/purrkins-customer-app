@@ -89,6 +89,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     });
   }
 
+  const activeShop = url.searchParams.get("shop") || (await prisma.session.findFirst({ where: { isOnline: false } }))?.shop || "purrkins-new-iejue1b0.myshopify.com";
   const numericId = customerId.split("/").pop();
   const dashboardCacheKey = `customer:dashboard:v4:${customerId}`;
   const subsCacheKey = `customer:subs:${customerId}`;
@@ -111,7 +112,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     const cached = appCache.get<any>(dashboardCacheKey);
     if (cached) return cached;
 
-    const { admin } = await unauthenticated.admin("purrkins-mhrlfymw.myshopify.com");
+    const { admin } = await unauthenticated.admin(activeShop);
     if (!admin) {
       console.error("Admin access denied");
       return null;
@@ -299,7 +300,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     if (cached && Array.isArray(cached) && cached.length > 0) return cached;
 
     try {
-      const admin = await getAdmin("purrkins-mhrlfymw.myshopify.com");
+      const admin = await getAdmin(activeShop);
       const res = await admin.graphql(`
         query GetDashboardProductsCatalog {
           products(first: 50, sortKey: TITLE) {
@@ -478,7 +479,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
     // Dynamic fallback: Query live Shopify Admin GraphQL subscriptionContracts for customer
     try {
-      const { admin } = await unauthenticated.admin("purrkins-mhrlfymw.myshopify.com");
+      const { admin } = await unauthenticated.admin(activeShop);
       if (admin && numericId) {
         const res = await admin.graphql(`
           query CustomerSubscriptions($query: String!) {
@@ -7221,7 +7222,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         fd.append('author', typeof custFullName !== 'undefined' && custFullName ? custFullName : 'Verified Customer');
         fd.append('email', typeof custEmail !== 'undefined' && custEmail ? custEmail : '');
 
-        fetch('/apps/purrkins/reviews?shop=purrkins-mhrlfymw.myshopify.com', {
+        fetch('/apps/purrkins/reviews?shop=${activeShop}', {
           method: 'POST',
           body: fd
         }).then(function(r) { return r.json(); }).then(function(d) {
@@ -7252,7 +7253,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         var token = localStorage.getItem('pk_session') || '';
         var apiUrl = token
           ? ('/apps/purrkins/customer-api?session=' + encodeURIComponent(token) + '&intent=delete_review')
-          : '/apps/purrkins/reviews?shop=purrkins-mhrlfymw.myshopify.com';
+          : '/apps/purrkins/reviews?shop=${activeShop}';
 
         fetch(apiUrl, {
           method: 'POST',

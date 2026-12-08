@@ -34,9 +34,14 @@ function extractCustomerId(request: Request, url: URL): string | null {
 }
 
 // Helper: execute GraphQL query or mutation against Shopify Admin
-async function executeShopifyGql(query: string, variables: any = {}) {
+async function executeShopifyGql(query: string, variables: any = {}, shopParam?: string | null) {
+  const session = shopParam
+    ? await prisma.session.findFirst({ where: { shop: shopParam, isOnline: false } })
+    : await prisma.session.findFirst({ where: { isOnline: false } });
+  const activeShop = shopParam || session?.shop || "purrkins-new-iejue1b0.myshopify.com";
+
   try {
-    const { admin } = await unauthenticated.admin("purrkins-mhrlfymw.myshopify.com");
+    const { admin } = await unauthenticated.admin(activeShop);
     if (admin) {
       const res = await admin.graphql(query, { variables });
       return await res.json();
@@ -46,14 +51,11 @@ async function executeShopifyGql(query: string, variables: any = {}) {
   }
 
   // Fallback to offline session stored in Prisma
-  const session = await prisma.session.findFirst({
-    where: { shop: "purrkins-mhrlfymw.myshopify.com", isOnline: false },
-  });
   if (!session?.accessToken) {
     throw new Error("No offline shop session available for Shopify Admin API");
   }
 
-  const res = await fetch("https://purrkins-mhrlfymw.myshopify.com/admin/api/2026-07/graphql.json", {
+  const res = await fetch(`https://${activeShop}/admin/api/2026-07/graphql.json`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
