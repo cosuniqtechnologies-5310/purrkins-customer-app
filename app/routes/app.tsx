@@ -9,7 +9,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
 
   // eslint-disable-next-line no-undef
-  return { apiKey: process.env.SHOPIFY_API_KEY || "d8c272f05bd6113b7839b0b6e2fa136d" };
+  return { apiKey: process.env.SHOPIFY_API_KEY || "669590417ad3afc74a5841a8eaf612ed" };
 };
 
 export default function App() {

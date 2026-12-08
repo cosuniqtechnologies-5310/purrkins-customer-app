@@ -1,6 +1,6 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
-client_id = "d8c272f05bd6113b7839b0b6e2fa136d"
+client_id = "669590417ad3afc74a5841a8eaf612ed"
 name = "purrkins-customer-app"
 application_url = "https://purrkinsnew.duckdns.org"
 embedded = true
@@ -74,7 +74,7 @@ subpath = "purrkins"
 prefix = "apps"
 
 [auth]
-redirect_urls = [ "https://purrkinsnew.duckdns.org/api/auth" ]
+redirect_urls = [ "https://purrkinsnew.duckdns.org/auth/callback", "https://purrkinsnew.duckdns.org/api/auth" ]
 
 [build]
 automatically_update_urls_on_dev = true
