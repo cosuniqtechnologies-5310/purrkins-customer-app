@@ -14,6 +14,7 @@ const shopify = shopifyApp({
   scopes: process.env.SCOPES
     ? process.env.SCOPES.split(",")
     : [
+        "write_app_proxy",
         "write_products",
         "write_customers",
         "write_metaobjects",
