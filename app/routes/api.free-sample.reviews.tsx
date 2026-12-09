@@ -377,7 +377,7 @@ export async function action({ request }: ActionFunctionArgs) {
                   namespace: "purrkins",
                   ownerId: shopId,
                   type: "number_decimal",
-                  value: String(stats._avg.rating || 5.0),
+                  value: String(stats._avg.rating || 0),
                 },
               ],
             },

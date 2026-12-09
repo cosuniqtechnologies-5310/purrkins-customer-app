@@ -5,9 +5,57 @@ import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 
+async function syncShopReviewMetafields(admin: any, shop: string) {
+  try {
+    const stats = await prisma.review.aggregate({
+      where: { shop, status: "published" },
+      _count: { id: true },
+      _avg: { rating: true },
+    });
+    const shopRes = await admin.graphql(`#graphql query { shop { id } }`);
+    const shopData = await shopRes.json();
+    const shopId = shopData?.data?.shop?.id;
+    if (!shopId) return;
+
+    await admin.graphql(
+      `#graphql
+      mutation MetafieldsSet($metafields: [MetafieldsSetInput!]!) {
+        metafieldsSet(metafields: $metafields) {
+          userErrors { message }
+        }
+      }`,
+      {
+        variables: {
+          metafields: [
+            {
+              key: "global_reviews_count",
+              namespace: "purrkins",
+              ownerId: shopId,
+              type: "number_integer",
+              value: String(stats._count.id || 0),
+            },
+            {
+              key: "global_reviews_rating",
+              namespace: "purrkins",
+              ownerId: shopId,
+              type: "number_decimal",
+              value: String(stats._avg.rating || 0),
+            },
+          ],
+        },
+      }
+    );
+  } catch (err) {
+    console.warn("Failed to sync global review metafields:", err);
+  }
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
+
+  // Keep Shopify shop review metafields in sync with actual database count
+  await syncShopReviewMetafields(admin, shop);
 
   const [reviews, settingsRaw] = await Promise.all([
     prisma.review.findMany({
@@ -27,7 +75,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const formData = await request.formData();
   const actionType = String(formData.get("actionType") || "");
@@ -48,6 +96,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       where: { id, shop },
       data: { status },
     });
+    await syncShopReviewMetafields(admin, shop);
     return { success: true, message: `Review set to ${status}` };
   }
 
@@ -56,6 +105,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     await prisma.review.delete({
       where: { id, shop },
     });
+    await syncShopReviewMetafields(admin, shop);
     return { success: true, message: "Review deleted" };
   }
 
@@ -79,6 +129,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         isVerified: true,
       },
     });
+    await syncShopReviewMetafields(admin, shop);
     return { success: true, message: "Review added successfully" };
   }
 
