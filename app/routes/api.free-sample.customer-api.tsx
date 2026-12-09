@@ -2,16 +2,29 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import prisma from "../db.server";
 import jwt from "jsonwebtoken";
 import { appCache } from "../cache.server";
+import { unauthenticated } from "../shopify.server";
 
 let resolvedShopDomain = "purrkins-new-iejue1b0.myshopify.com";
 
-// Helper: get shop session
+// Helper: get shop session (automatically refreshes expiring offline access tokens)
 async function getShopSession(shopParam?: string | null) {
-  const session = shopParam
+  const existing = shopParam
     ? await prisma.session.findFirst({ where: { shop: shopParam, isOnline: false } })
     : await prisma.session.findFirst({ where: { isOnline: false } });
-  if (session?.shop) resolvedShopDomain = session.shop;
-  return session;
+  const targetShop = shopParam || existing?.shop || "purrkins-new-iejue1b0.myshopify.com";
+  resolvedShopDomain = targetShop;
+
+  try {
+    const { session } = await unauthenticated.admin(targetShop);
+    if (session?.accessToken) {
+      resolvedShopDomain = session.shop || targetShop;
+      return session;
+    }
+  } catch (e) {
+    console.warn("[customer-api] unauthenticated.admin refresh failed, falling back to DB session:", e);
+  }
+
+  return existing;
 }
 
 // Helper: verify JWT and get customerId
