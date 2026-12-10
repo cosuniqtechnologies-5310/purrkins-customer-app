@@ -210,11 +210,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
       _count: { id: true },
     });
 
-    return {
-      reviews,
-      averageRating: stats._avg.rating || 0,
-      totalCount: stats._count.id || 0,
-    };
+    return Response.json(
+      {
+        reviews,
+        averageRating: stats._avg.rating || 0,
+        totalCount: stats._count.id || 0,
+      },
+      {
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+        },
+      }
+    );
   } catch (err) {
     console.error("Failed to load reviews", err);
     return Response.json({ error: "Failed to load reviews", details: (err as Error).message }, { status: 500 });
