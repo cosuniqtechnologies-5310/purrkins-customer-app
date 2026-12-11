@@ -135,7 +135,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const searchRes = await graphqlClient.graphql(`
         query {
           customers(first: 5, query: "email:${email}") {
-            edges { node { id email firstName lastName } }
+            edges { node { id email firstName lastName emailMarketingConsent { marketingState } } }
           }
         }
       `);
@@ -158,27 +158,35 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
     console.log("=== LOGIN SEARCH RESULT ===", JSON.stringify(searchData?.data?.customers?.edges, null, 2));
     const customerEdge = searchData?.data?.customers?.edges?.[0];
+
+    const emailMarketingConsent = {
+      marketingState: "SUBSCRIBED",
+      marketingOptInLevel: "CONFIRMED_OPT_IN",
+      consentUpdatedAt: new Date().toISOString(),
+    };
     
     let customerId;
     let customerFirstName = "";
     let customerLastName = "";
+    let currentMarketingState = "";
 
     if (customerEdge) {
       customerId = customerEdge.node.id;
       customerFirstName = customerEdge.node.firstName || "";
       customerLastName = customerEdge.node.lastName || "";
-      console.log("Found existing customer:", customerId, customerFirstName, customerEdge.node.email);
+      currentMarketingState = customerEdge.node.emailMarketingConsent?.marketingState || "";
+      console.log("Found existing customer:", customerId, customerFirstName, customerEdge.node.email, "marketingState:", currentMarketingState);
     } else {
-      // Create customer without password (Shopify New Customer Accounts doesn't support password field)
+      // Create customer with email subscription enabled
       const createRes = await graphqlClient.graphql(`
         mutation customerCreate($input: CustomerInput!) {
           customerCreate(input: $input) {
-            customer { id email firstName lastName }
+            customer { id email firstName lastName emailMarketingConsent { marketingState } }
             userErrors { field message }
           }
         }
       `, {
-        variables: { input: { email } }
+        variables: { input: { email, emailMarketingConsent } }
       });
       const createData = await createRes.json();
       console.log("Create customer result:", JSON.stringify(createData?.data?.customerCreate || createData?.errors, null, 2));
@@ -191,12 +199,38 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       customerId = createData?.data?.customerCreate?.customer?.id;
       customerFirstName = createData?.data?.customerCreate?.customer?.firstName || "";
       customerLastName = createData?.data?.customerCreate?.customer?.lastName || "";
+      currentMarketingState = createData?.data?.customerCreate?.customer?.emailMarketingConsent?.marketingState || "";
       if (!customerId) {
         const userErr = createData?.data?.customerCreate?.userErrors?.[0]?.message || "Could not create customer account";
         return new Response(JSON.stringify({ success: false, error: userErr }), {
           status: 500,
           headers: { "Content-Type": "application/json" }
         });
+      }
+    }
+
+    // Ensure customer is subscribed to email marketing on login (covers existing Not subscribed customers too)
+    if (customerId && currentMarketingState !== "SUBSCRIBED") {
+      try {
+        const consentRes = await graphqlClient.graphql(`
+          mutation customerEmailMarketingConsentUpdate($input: CustomerEmailMarketingConsentUpdateInput!) {
+            customerEmailMarketingConsentUpdate(input: $input) {
+              customer {
+                id
+                emailMarketingConsent { marketingState marketingOptInLevel }
+              }
+              userErrors { field message }
+            }
+          }
+        `, {
+          variables: {
+            input: { customerId, emailMarketingConsent }
+          }
+        });
+        const consentData = await consentRes.json();
+        console.log("Login email marketing consent result:", JSON.stringify(consentData?.data?.customerEmailMarketingConsentUpdate || consentData?.errors, null, 2));
+      } catch (consentErr) {
+        console.warn("Could not update email marketing consent during login:", consentErr);
       }
     }
 
@@ -564,7 +598,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
               </div>
 
               <div class="pk-checkbox-group">
-                <input type="checkbox" id="news-offers" name="news">
+                <input type="checkbox" id="news-offers" name="news" checked>
                 <label for="news-offers">Email me with news and offers</label>
               </div>
             </form>
