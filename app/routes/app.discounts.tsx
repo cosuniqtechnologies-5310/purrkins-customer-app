@@ -139,11 +139,22 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           ? { percentage: Math.round(rawValue * 100) / 10000 }
           : { discountAmount: { amount: rawValue.toFixed(2), appliesOnEachItem: false } };
 
-      const customerGets = {
+      // Check if shop has at least one SellingPlanGroup before passing subscription-only fields
+      let shopHasSubscriptions = false;
+      try {
+        const spRes = await admin.graphql(`#graphql query CheckSubs { sellingPlanGroups(first: 1) { nodes { id } } }`);
+        const spJson: any = await spRes.json();
+        shopHasSubscriptions = (spJson.data?.sellingPlanGroups?.nodes?.length ?? 0) > 0;
+      } catch {
+        shopHasSubscriptions = false;
+      }
+
+      const customerGets: Record<string, unknown> = {
         value: customerGetsValue,
         items: { all: true },
-        appliesOnOneTimePurchase: true,
-        appliesOnSubscription: true,
+        ...(shopHasSubscriptions
+          ? { appliesOnOneTimePurchase: true, appliesOnSubscription: true }
+          : {}),
       };
 
       const minimumRequirement =
