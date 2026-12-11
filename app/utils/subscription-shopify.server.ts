@@ -3,7 +3,7 @@
  * subscription module. No database access here: everything returns plain data
  * or throws `ShopifyUserError` so callers decide how to persist/retry.
  */
-import { unauthenticated } from "../shopify.server";
+import { apiVersion, unauthenticated } from "../shopify.server";
 import prisma from "../db.server";
 
 export type AdminClient = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
@@ -28,7 +28,7 @@ export async function getAdmin(shop: string): Promise<AdminClient> {
     if (!session?.accessToken) throw err;
     return {
       graphql: async (query: string, options?: any) => {
-        const res = await fetch(`https://${shop}/admin/api/2025-01/graphql.json`, {
+        const res = await fetch(`https://${shop}/admin/api/${apiVersion}/graphql.json`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -117,6 +117,65 @@ export interface SellingPlanGroupResult {
   groupId: string;
   /** label (`options`) -> selling plan gid, for every plan currently in the group. */
   plans: Record<string, string>;
+}
+
+/** True only for real numeric Shopify GIDs (rejects old fake placeholder strings). */
+export function isRealShopifyGid(id: string | null | undefined, resource: "SellingPlan" | "SellingPlanGroup"): boolean {
+  if (!id) return false;
+  return new RegExp(`^gid://shopify/${resource}/\\d+$`).test(id.trim());
+}
+
+/** Finds an existing SellingPlanGroup in Shopify by merchantCode so we never orphan/duplicate groups. */
+export async function findSellingPlanGroupByMerchantCode(
+  admin: AdminClient,
+  merchantCode: string,
+): Promise<SellingPlanGroupResult | null> {
+  const data = await gql<any>(
+    admin,
+    `#graphql
+    query FindGroups {
+      sellingPlanGroups(first: 50) {
+        nodes {
+          id
+          merchantCode
+          sellingPlans(first: 50) { nodes { id options } }
+        }
+      }
+    }`,
+  );
+  const match = (data?.sellingPlanGroups?.nodes ?? []).find((g: any) => g.merchantCode === merchantCode);
+  if (!match) return null;
+  const plans: Record<string, string> = {};
+  for (const n of match.sellingPlans?.nodes ?? []) {
+    plans[n.options?.[0] ?? n.options] = n.id;
+  }
+  return { groupId: match.id, plans };
+}
+
+/** Fetches every product GID in the shop (paginated) for ALL-products subscription eligibility. */
+export async function fetchAllProductIds(admin: AdminClient): Promise<string[]> {
+  const ids: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page++) {
+    const data = await gql<any>(
+      admin,
+      `#graphql
+      query AllProductIds($cursor: String) {
+        products(first: 250, after: $cursor) {
+          nodes { id }
+          pageInfo { hasNextPage endCursor }
+        }
+      }`,
+      { cursor },
+    );
+    const nodes = data?.products?.nodes ?? [];
+    for (const n of nodes) {
+      if (n?.id) ids.push(n.id);
+    }
+    if (!data?.products?.pageInfo?.hasNextPage) break;
+    cursor = data.products.pageInfo.endCursor;
+  }
+  return ids;
 }
 
 async function readGroup(admin: AdminClient, groupId: string): Promise<SellingPlanGroupResult> {
@@ -221,38 +280,58 @@ export async function deleteSellingPlanGroup(admin: AdminClient, groupId: string
 
 /** Makes the group's product list exactly `productIds`. */
 export async function syncGroupProducts(admin: AdminClient, groupId: string, productIds: string[]) {
-  const current = await gql<any>(
-    admin,
-    `#graphql
-    query GroupProducts($id: ID!) {
-      sellingPlanGroup(id: $id) { products(first: 250) { nodes { id } } }
-    }`,
-    { id: groupId },
-  );
-  const have: string[] = (current?.sellingPlanGroup?.products?.nodes ?? []).map((n: any) => n.id);
-  const want = new Set(productIds);
-  const toAdd = productIds.filter((id) => !have.includes(id));
+  const have: string[] = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 20; page++) {
+    const current = await gql<any>(
+      admin,
+      `#graphql
+      query GroupProducts($id: ID!, $cursor: String) {
+        sellingPlanGroup(id: $id) {
+          products(first: 250, after: $cursor) {
+            nodes { id }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }`,
+      { id: groupId, cursor },
+    );
+    const nodes = current?.sellingPlanGroup?.products?.nodes ?? [];
+    for (const n of nodes) {
+      if (n?.id) have.push(n.id);
+    }
+    if (!current?.sellingPlanGroup?.products?.pageInfo?.hasNextPage) break;
+    cursor = current.sellingPlanGroup.products.pageInfo.endCursor;
+  }
+
+  const uniqueWant = [...new Set(productIds)];
+  const want = new Set(uniqueWant);
+  const haveSet = new Set(have);
+  const toAdd = uniqueWant.filter((id) => !haveSet.has(id));
   const toRemove = have.filter((id) => !want.has(id));
 
-  if (toAdd.length) {
+  const CHUNK_SIZE = 250;
+  for (let i = 0; i < toAdd.length; i += CHUNK_SIZE) {
+    const chunk = toAdd.slice(i, i + CHUNK_SIZE);
     const r = await gql<any>(
       admin,
       `#graphql
       mutation AddProducts($id: ID!, $ids: [ID!]!) {
         sellingPlanGroupAddProducts(id: $id, productIds: $ids) { userErrors { field message code } }
       }`,
-      { id: groupId, ids: toAdd },
+      { id: groupId, ids: chunk },
     );
     assertNoUserErrors(r.sellingPlanGroupAddProducts.userErrors);
   }
-  if (toRemove.length) {
+  for (let i = 0; i < toRemove.length; i += CHUNK_SIZE) {
+    const chunk = toRemove.slice(i, i + CHUNK_SIZE);
     const r = await gql<any>(
       admin,
       `#graphql
       mutation RemoveProducts($id: ID!, $ids: [ID!]!) {
         sellingPlanGroupRemoveProducts(id: $id, productIds: $ids) { userErrors { field message code } }
       }`,
-      { id: groupId, ids: toRemove },
+      { id: groupId, ids: chunk },
     );
     assertNoUserErrors(r.sellingPlanGroupRemoveProducts.userErrors);
   }

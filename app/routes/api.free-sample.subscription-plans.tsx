@@ -17,15 +17,19 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       JSON.stringify({
         success: true,
         discountPercent: firstDiscount,
-        plans: plans.map((p) => ({
-          id: p.id,
-          sellingPlanId: p.sellingPlanId,
-          name: p.name,
-          label: p.label,
-          interval: p.interval,
-          intervalCount: p.intervalCount,
-          discountPercent: p.discountPercent,
-        })),
+        plans: plans.map((p) => {
+          const match = p.sellingPlanId ? String(p.sellingPlanId).match(/^gid:\/\/shopify\/SellingPlan\/(\d+)$/) : null;
+          return {
+            id: p.id,
+            sellingPlanId: match ? p.sellingPlanId : null,
+            numericSellingPlanId: match ? Number(match[1]) : null,
+            name: p.name,
+            label: p.label,
+            interval: p.interval,
+            intervalCount: p.intervalCount,
+            discountPercent: p.discountPercent,
+          };
+        }),
       }),
       {
         headers: {

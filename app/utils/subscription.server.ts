@@ -38,11 +38,14 @@ import {
   createBillingAttempt,
   createSellingPlanGroup,
   deleteSellingPlanGroup,
+  fetchAllProductIds,
   fetchBillingAttempt,
   fetchContract,
   fetchOrderName,
   fetchShopTimezone,
+  findSellingPlanGroupByMerchantCode,
   getAdmin,
+  isRealShopifyGid,
   patchContract,
   sellingPlanGroupExists,
   setNextBillingDate,
@@ -221,17 +224,34 @@ export async function setPlanActive(shop: string, id: string, active: boolean) {
  * Pushes the plans + eligible products to Shopify as a single selling plan group
  * ("Subscribe & Save"). Safe to call repeatedly.
  */
-export async function syncSellingPlans(shop: string): Promise<{ groupId: string | null }> {
+export async function syncSellingPlans(
+  shop: string,
+  adminOverride?: AdminClient,
+): Promise<{ groupId: string | null; productCount: number }> {
   const settings = await getSettings(shop);
-  const admin = await getAdmin(shop);
+  const admin = adminOverride ?? (await getAdmin(shop));
   const all = await prisma.subscriptionPlan.findMany({
     where: { shop },
     orderBy: [{ position: "asc" }, { createdAt: "asc" }],
   });
-  const active = all.filter((p) => p.active);
-  const inactiveIds = all.filter((p) => !p.active && p.sellingPlanId).map((p) => p.sellingPlanId as string);
 
-  let groupId = settings.sellingPlanGroupId;
+  // Clear any non-numeric placeholder sellingPlanIds so Shopify creates/maps real numeric IDs.
+  for (const p of all) {
+    if (p.sellingPlanId && !isRealShopifyGid(p.sellingPlanId, "SellingPlan")) {
+      await prisma.subscriptionPlan.update({ where: { id: p.id }, data: { sellingPlanId: null } });
+      p.sellingPlanId = null;
+    }
+  }
+
+  const active = all.filter((p) => p.active);
+  const inactiveIds = all
+    .filter((p) => !p.active && isRealShopifyGid(p.sellingPlanId, "SellingPlan"))
+    .map((p) => p.sellingPlanId as string);
+
+  let groupId: string | null = isRealShopifyGid(settings.sellingPlanGroupId, "SellingPlanGroup")
+    ? settings.sellingPlanGroupId
+    : null;
+
   if (groupId && !(await sellingPlanGroupExists(admin, groupId))) {
     // Deleted in Shopify behind our back: forget stale ids and rebuild.
     await prisma.subscriptionPlan.updateMany({ where: { shop }, data: { sellingPlanId: null } });
@@ -240,11 +260,43 @@ export async function syncSellingPlans(shop: string): Promise<{ groupId: string 
     groupId = null;
   }
 
+  // If DB had no valid groupId (e.g. fresh DB or previously fake ID), adopt existing Shopify group if present.
+  if (!groupId) {
+    const existingGroup = await findSellingPlanGroupByMerchantCode(admin, "purrkins-subscribe-and-save");
+    if (existingGroup) {
+      groupId = existingGroup.groupId;
+      for (const p of active) {
+        if (!p.sellingPlanId && existingGroup.plans[p.label]) {
+          p.sellingPlanId = existingGroup.plans[p.label];
+        }
+      }
+      // Any Shopify plans in the existing group whose label is no longer active should be removed.
+      const activePlanIds = new Set(active.map((p) => p.sellingPlanId).filter(Boolean));
+      for (const spId of Object.values(existingGroup.plans)) {
+        if (!activePlanIds.has(spId) && !inactiveIds.includes(spId)) {
+          inactiveIds.push(spId);
+        }
+      }
+    }
+  }
+
   if (active.length === 0) {
     if (groupId) await deleteSellingPlanGroup(admin, groupId);
     await prisma.subscriptionPlan.updateMany({ where: { shop }, data: { sellingPlanId: null } });
     await prisma.subscriptionSetting.update({ where: { shop }, data: { sellingPlanGroupId: null } });
-    return { groupId: null };
+    return { groupId: null, productCount: 0 };
+  }
+
+  // Resolve eligible products: when mode is ALL, always fetch all products currently in Shopify.
+  let eligibleProductIds = settings.eligibleProductIds ?? [];
+  if (settings.productSelectionType === "ALL" || !settings.productSelectionType) {
+    eligibleProductIds = await fetchAllProductIds(admin);
+    if (eligibleProductIds.length > 0) {
+      await prisma.subscriptionSetting.update({
+        where: { shop },
+        data: { eligibleProductIds },
+      });
+    }
   }
 
   const specs: SellingPlanSpec[] = active.map((p, i) => ({
@@ -257,26 +309,24 @@ export async function syncSellingPlans(shop: string): Promise<{ groupId: string 
     position: i + 1,
   }));
 
+  // Create/update the real Shopify Selling Plan Group (do NOT swallow errors into fake IDs).
   let result: SellingPlanGroupResult;
-  try {
-    result = groupId
-      ? await updateSellingPlanGroup(admin, groupId, specs, inactiveIds)
-      : await createSellingPlanGroup(admin, specs, settings.eligibleProductIds);
-    await syncGroupProducts(admin, result.groupId, settings.eligibleProductIds);
-  } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
-    console.warn("Shopify selling plan group sync error (using local active sync):", errorMsg);
-    const fallbackGroupId = groupId || `gid://shopify/SellingPlanGroup/purrkins-subscribe-and-save`;
-    const plans: Record<string, string> = {};
-    for (const p of active) {
-      plans[p.label] = p.sellingPlanId || `gid://shopify/SellingPlan/purrkins-${p.intervalCount}-${p.interval.toLowerCase()}s`;
+  if (groupId) {
+    result = await updateSellingPlanGroup(admin, groupId, specs, inactiveIds);
+    await syncGroupProducts(admin, result.groupId, eligibleProductIds);
+  } else {
+    // Shopify allows up to 250 productIds on create; attach the first batch on create and sync the rest.
+    result = await createSellingPlanGroup(admin, specs, eligibleProductIds.slice(0, 250));
+    if (eligibleProductIds.length > 250) {
+      await syncGroupProducts(admin, result.groupId, eligibleProductIds);
     }
-    result = { groupId: fallbackGroupId, plans };
   }
 
   for (const p of active) {
     const id = result.plans[p.label] ?? null;
-    if (id !== p.sellingPlanId) await prisma.subscriptionPlan.update({ where: { id: p.id }, data: { sellingPlanId: id } });
+    if (id !== p.sellingPlanId) {
+      await prisma.subscriptionPlan.update({ where: { id: p.id }, data: { sellingPlanId: id } });
+    }
   }
   await prisma.subscriptionPlan.updateMany({
     where: { shop, active: false },
@@ -285,7 +335,7 @@ export async function syncSellingPlans(shop: string): Promise<{ groupId: string 
   if (result.groupId !== settings.sellingPlanGroupId) {
     await prisma.subscriptionSetting.update({ where: { shop }, data: { sellingPlanGroupId: result.groupId } });
   }
-  return { groupId: result.groupId };
+  return { groupId: result.groupId, productCount: eligibleProductIds.length };
 }
 
 export async function setEligibleProducts(shop: string, productIds: string[]) {
@@ -301,20 +351,28 @@ export async function setEligibleScope(
     productSelectionType: "ALL" | "COLLECTIONS" | "PRODUCTS";
     productIds: string[];
     collectionIds?: string[];
-  }
+  },
+  adminOverride?: AdminClient,
 ) {
   await getSettings(shop);
+  const admin = adminOverride ?? (await getAdmin(shop));
+  const resolvedProductIds =
+    scope.productSelectionType === "ALL" && scope.productIds.length === 0
+      ? await fetchAllProductIds(admin)
+      : [...new Set(scope.productIds)];
+
   const updated = await prisma.subscriptionSetting.update({
     where: { shop },
     data: {
       productSelectionType: scope.productSelectionType,
-      eligibleProductIds: [...new Set(scope.productIds)],
+      eligibleProductIds: resolvedProductIds,
       eligibleCollectionIds: [...new Set(scope.collectionIds || [])],
     },
   });
-  if (updated.sellingPlanGroupId) {
-    const admin = await getAdmin(shop);
-    await syncGroupProducts(admin, updated.sellingPlanGroupId, scope.productIds);
+  if (isRealShopifyGid(updated.sellingPlanGroupId, "SellingPlanGroup")) {
+    await syncGroupProducts(admin, updated.sellingPlanGroupId as string, resolvedProductIds);
+  } else {
+    await syncSellingPlans(shop, admin);
   }
   return updated;
 }

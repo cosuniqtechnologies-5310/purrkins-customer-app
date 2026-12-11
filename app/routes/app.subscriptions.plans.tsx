@@ -12,6 +12,7 @@ import {
   syncSellingPlans,
 } from "../utils/subscription.server";
 import { describeFrequency } from "../utils/subscription-schedule";
+import { isRealShopifyGid } from "../utils/subscription-shopify.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, admin } = await authenticate.admin(request);
@@ -25,7 +26,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     }),
   ]);
 
-  // Ensure default delivery plans (15, 30, 45, 60 days) and active selling plan group are always present
+  // Seed default delivery plans (15, 30, 45, 60 days) with real sync pending (never fake Shopify GIDs).
   if (plans.length === 0) {
     const dayIntervals = [15, 30, 45, 60];
     for (let i = 0; i < dayIntervals.length; i++) {
@@ -40,46 +41,37 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           discountPercent: 15,
           position: i + 1,
           active: true,
-          sellingPlanId: `gid://shopify/SellingPlan/purrkins-${days}-days`,
+          sellingPlanId: null,
         },
       });
     }
-    settings = await prisma.subscriptionSetting.upsert({
-      where: { shop },
-      create: {
-        shop,
-        sellingPlanGroupId: "gid://shopify/SellingPlanGroup/purrkins-subscribe-and-save",
-      },
-      update: {
-        sellingPlanGroupId: "gid://shopify/SellingPlanGroup/purrkins-subscribe-and-save",
-      },
-    });
     plans = await prisma.subscriptionPlan.findMany({
       where: { shop },
       orderBy: [{ position: "asc" }, { createdAt: "asc" }],
     });
-  } else if (!settings.sellingPlanGroupId) {
-    settings = await prisma.subscriptionSetting.upsert({
-      where: { shop },
-      create: {
-        shop,
-        sellingPlanGroupId: "gid://shopify/SellingPlanGroup/purrkins-subscribe-and-save",
-      },
-      update: {
-        sellingPlanGroupId: "gid://shopify/SellingPlanGroup/purrkins-subscribe-and-save",
-      },
-    });
   }
 
-  // Ensure every active plan has a valid sellingPlanId
-  for (const p of plans) {
-    if (p.active && !p.sellingPlanId) {
-      const spId = `gid://shopify/SellingPlan/purrkins-${p.intervalCount}-${p.interval.toLowerCase()}s`;
-      await prisma.subscriptionPlan.update({
-        where: { id: p.id },
-        data: { sellingPlanId: spId },
-      });
-      p.sellingPlanId = spId;
+  // If the group or any active plan is missing a real numeric Shopify GID, auto-sync with Shopify now.
+  let syncError: string | null = null;
+  const activePlans = plans.filter((p) => p.active);
+  const needsRealSync =
+    activePlans.length > 0 &&
+    (!isRealShopifyGid(settings.sellingPlanGroupId, "SellingPlanGroup") ||
+      activePlans.some((p) => !isRealShopifyGid(p.sellingPlanId, "SellingPlan")));
+
+  if (needsRealSync) {
+    try {
+      await syncSellingPlans(shop, admin);
+      [settings, plans] = await Promise.all([
+        getSettings(shop),
+        prisma.subscriptionPlan.findMany({
+          where: { shop },
+          orderBy: [{ position: "asc" }, { createdAt: "asc" }],
+        }),
+      ]);
+    } catch (e: unknown) {
+      syncError = e instanceof Error ? e.message : String(e);
+      console.error("[subscriptions] Auto-sync with Shopify failed:", syncError);
     }
   }
 
@@ -146,11 +138,16 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     console.error("Could not fetch catalog for subscription plans", e);
   }
 
-  return { shop, settings, plans, products, collections };
+  const isSyncedWithShopify =
+    isRealShopifyGid(settings.sellingPlanGroupId, "SellingPlanGroup") &&
+    plans.some((p) => p.active) &&
+    plans.filter((p) => p.active).every((p) => isRealShopifyGid(p.sellingPlanId, "SellingPlan"));
+
+  return { shop, settings, plans, products, collections, isSyncedWithShopify, syncError };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const formData = await request.formData();
   const intent = String(formData.get("intent") || "");
@@ -165,7 +162,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         const name = String(formData.get("name") || "").trim() || undefined;
 
         await savePlan(shop, { id, interval, intervalCount, discountPercent, name });
-        await syncSellingPlans(shop);
+        await syncSellingPlans(shop, admin);
 
         return {
           success: true,
@@ -193,7 +190,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
             });
           }
         }
-        await syncSellingPlans(shop);
+        await syncSellingPlans(shop, admin);
         return {
           success: true,
           message: "Standard delivery options (15, 30, 45, 60 days) created with 15% discount and synced to Shopify.",
@@ -204,7 +201,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         const id = String(formData.get("id") || "");
         const active = formData.get("active") === "true";
         await setPlanActive(shop, id, active);
-        await syncSellingPlans(shop);
+        await syncSellingPlans(shop, admin);
         return {
           success: true,
           message: active ? "Plan activated and synced." : "Plan deactivated.",
@@ -214,16 +211,16 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       case "delete_plan": {
         const id = String(formData.get("id") || "");
         await prisma.subscriptionPlan.delete({ where: { id, shop } });
-        await syncSellingPlans(shop);
+        await syncSellingPlans(shop, admin);
         return { success: true, message: "Plan deleted." };
       }
 
       case "sync_shopify": {
-        const res = await syncSellingPlans(shop);
+        const res = await syncSellingPlans(shop, admin);
         return {
           success: true,
           message: res.groupId
-            ? "Successfully synced all active plans to Shopify Selling Plan Group!"
+            ? `Synced all active plans to Shopify Selling Plan Group (${res.productCount} products attached)!`
             : "No active plans to sync. Selling plan group cleared.",
         };
       }
@@ -241,11 +238,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           targetProductIds = formData.getAll("productIds").map(String);
         }
 
-        await setEligibleScope(shop, {
-          productSelectionType: selectionType,
-          productIds: targetProductIds,
-          collectionIds,
-        });
+        await setEligibleScope(
+          shop,
+          {
+            productSelectionType: selectionType,
+            productIds: targetProductIds,
+            collectionIds,
+          },
+          admin,
+        );
 
         return {
           success: true,
@@ -262,7 +263,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function SubscriptionPlans() {
-  const { settings, plans, products, collections } = useLoaderData<typeof loader>();
+  const { settings, plans, products, collections, isSyncedWithShopify, syncError } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const shopify = useAppBridge();
   const nav = useNavigation();
@@ -393,11 +394,11 @@ export default function SubscriptionPlans() {
       </div>
 
       <s-stack direction="block" gap="base">
-        {/* Status Banner - Completely borderless, crisp solid black title, reduced opacity subtitle */}
+        {/* Status Banner */}
         <div
           style={{
-            background: "#fff",
-            border: "none",
+            background: isSyncedWithShopify ? "#fff" : "#FEF2F2",
+            border: isSyncedWithShopify ? "none" : "1px solid #FECACA",
             boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
             borderRadius: "12px",
             padding: "20px 24px",
@@ -410,13 +411,19 @@ export default function SubscriptionPlans() {
         >
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-              <span style={{ fontSize: "18px" }}>✅</span>
-              <strong style={{ fontSize: "15px", color: "#000", fontWeight: "800" }}>
-                Shopify Subscription Delivery Plans Active
+              <span style={{ fontSize: "18px" }}>{isSyncedWithShopify ? "✅" : "⚠️"}</span>
+              <strong style={{ fontSize: "15px", color: isSyncedWithShopify ? "#000" : "#991B1B", fontWeight: "800" }}>
+                {isSyncedWithShopify
+                  ? "Shopify Subscription Delivery Plans Active"
+                  : "Shopify Selling Plans Not Synced Yet"}
               </strong>
             </div>
-            <div style={{ fontSize: "13px", color: "rgba(0, 0, 0, 0.55)", marginTop: "4px", fontWeight: "400" }}>
-              Delivery options (15, 30, 45, 60 days) are active in storefront cart drawer, checkout, and NimbusPost fulfillment.
+            <div style={{ fontSize: "13px", color: isSyncedWithShopify ? "rgba(0, 0, 0, 0.55)" : "#B91C1C", marginTop: "4px", fontWeight: "400" }}>
+              {isSyncedWithShopify
+                ? `Synced to Shopify Selling Plan Group (${settings.eligibleProductIds?.length || 0} products attached). Discounts apply natively in Shopify Checkout.`
+                : syncError
+                  ? `Shopify sync error: ${syncError}`
+                  : "Click 'Sync with Shopify' to create Shopify Selling Plans and attach products so checkout discounts apply."}
             </div>
           </div>
           <div>
@@ -424,15 +431,15 @@ export default function SubscriptionPlans() {
               style={{
                 fontSize: "12px",
                 fontWeight: "700",
-                background: "#e6f7ee",
-                color: "#0d6832",
+                background: isSyncedWithShopify ? "#e6f7ee" : "#FEE2E2",
+                color: isSyncedWithShopify ? "#0d6832" : "#991B1B",
                 padding: "6px 14px",
                 borderRadius: "20px",
                 border: "none",
                 display: "inline-block",
               }}
             >
-              {activePlansCount} Active Plans Synced
+              {isSyncedWithShopify ? `${activePlansCount} Active Plans Synced` : "Needs Shopify Sync"}
             </span>
           </div>
         </div>
