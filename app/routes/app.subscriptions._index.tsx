@@ -12,9 +12,10 @@ import {
   syncShopifySubscriptionOrders,
 } from "../utils/subscription.server";
 import { describeFrequency } from "../utils/subscription-schedule";
+import { fetchEmailSubscribers, subscribeCustomerEmail } from "../utils/subscribers.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const url = new URL(request.url);
 
@@ -30,20 +31,32 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     console.warn("Shopify subscription order auto-sync in dashboard loader warning:", err);
   }
 
-  const [stats, list, subscriptionProducts] = await Promise.all([
+  const [stats, list, subscriptionProducts, emailSubscribers] = await Promise.all([
     getStats(shop),
     listSubscriptions(shop, { status, q, page, pageSize: 20 }),
     getSubscriptionProducts(shop),
+    fetchEmailSubscribers(admin),
   ]);
 
-  return { shop, stats, list, status, q, page, activeTab, subscriptionProducts };
+  return { shop, stats, list, status, q, page, activeTab, subscriptionProducts, emailSubscribers };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const formData = await request.formData();
   const intent = formData.get("intent");
+
+  if (intent === "subscribe_customer") {
+    const customerId = String(formData.get("customerId") || "").trim();
+    if (!customerId) return { success: false, message: "Missing customer ID" };
+    try {
+      await subscribeCustomerEmail(admin, customerId);
+      return { success: true, message: "Customer marked as Subscribed in Shopify!" };
+    } catch (e: unknown) {
+      return { success: false, message: `Subscribe failed: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
 
   if (intent === "sync_orders") {
     try {
@@ -121,7 +134,7 @@ function parsePlanFrequency(rawPlan?: string | null) {
 }
 
 export default function SubscriptionsIndex() {
-  const { stats, list, status, q, activeTab, subscriptionProducts } = useLoaderData<typeof loader>();
+  const { stats, list, status, q, activeTab, subscriptionProducts, emailSubscribers } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const shopify = useAppBridge();
   const nav = useNavigation();
@@ -225,10 +238,23 @@ export default function SubscriptionsIndex() {
 
       <s-stack direction="block" gap="base">
         {/* KPI Metrics row */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "16px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(195px, 1fr))", gap: "16px" }}>
           <div style={{ background: "#fff", padding: "20px", borderRadius: "14px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ fontSize: "11.5px", fontWeight: "800", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.5px" }}>Active Subscribers</div>
+              <div style={{ fontSize: "11.5px", fontWeight: "800", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.5px" }}>Email Subscribers</div>
+              <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#10B981", display: "inline-block" }}></span>
+            </div>
+            <div style={{ fontSize: "32px", fontWeight: "900", color: "#059669", marginTop: "8px", lineHeight: "1" }}>
+              {emailSubscribers.subscribedCount}
+            </div>
+            <div style={{ fontSize: "12px", color: "#64748B", marginTop: "6px", fontWeight: "500" }}>
+              of <strong style={{ color: "#0F172A" }}>{emailSubscribers.totalCustomers}</strong> store customers
+            </div>
+          </div>
+
+          <div style={{ background: "#fff", padding: "20px", borderRadius: "14px", border: "1px solid #E2E8F0", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ fontSize: "11.5px", fontWeight: "800", color: "#64748B", textTransform: "uppercase", letterSpacing: "0.5px" }}>Recurring Orders</div>
               <span style={{ width: "8px", height: "8px", borderRadius: "50%", background: "#10B981", display: "inline-block" }}></span>
             </div>
             <div style={{ fontSize: "32px", fontWeight: "900", color: "#0F172A", marginTop: "8px", lineHeight: "1" }}>
@@ -324,6 +350,37 @@ export default function SubscriptionsIndex() {
           </button>
           <button
             type="button"
+            onClick={() => setCurrentTab("email_subscribers")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              padding: "9px 20px",
+              borderRadius: "9px",
+              fontSize: "13px",
+              fontWeight: currentTab === "email_subscribers" ? "800" : "600",
+              cursor: "pointer",
+              border: "none",
+              background: currentTab === "email_subscribers" ? "#0F172A" : "transparent",
+              color: currentTab === "email_subscribers" ? "#FFFFFF" : "#475569",
+              boxShadow: currentTab === "email_subscribers" ? "0 2px 6px rgba(15, 23, 42, 0.15)" : "none",
+              transition: "all 0.2s cubic-bezier(0.4, 0, 0.2, 1)",
+            }}
+          >
+            <span>Email Subscribers</span>
+            <span style={{
+              background: currentTab === "email_subscribers" ? "rgba(255,255,255,0.2)" : "#E2E8F0",
+              color: currentTab === "email_subscribers" ? "#FFFFFF" : "#475569",
+              padding: "2px 8px",
+              borderRadius: "999px",
+              fontSize: "11px",
+              fontWeight: "800",
+            }}>
+              {emailSubscribers.subscribedCount}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setCurrentTab("products")}
             style={{
               display: "inline-flex",
@@ -354,6 +411,99 @@ export default function SubscriptionsIndex() {
             </span>
           </button>
         </div>
+
+        {/* View 1b: Shopify Email Subscribers */}
+        {currentTab === "email_subscribers" && (
+          <div style={{ background: "#fff", borderRadius: "16px", border: "1px solid #E2E8F0", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", overflow: "hidden" }}>
+            <div style={{ padding: "20px 24px 14px", borderBottom: "1px solid #F1F5F9", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: "18px", fontWeight: "800", color: "#0F172A" }}>
+                  Email Subscribers ({emailSubscribers.subscribedCount} Subscribed / {emailSubscribers.totalCustomers} Total)
+                </h2>
+                <p style={{ margin: "4px 0 0 0", fontSize: "13px", color: "#64748B" }}>
+                  Synced live from Shopify Customers email marketing consent.
+                </p>
+              </div>
+              <Link
+                to="/app/discounts"
+                style={{
+                  background: "#0F172A",
+                  color: "#FFFFFF",
+                  borderRadius: "8px",
+                  padding: "8px 16px",
+                  fontSize: "13px",
+                  fontWeight: "700",
+                  textDecoration: "none",
+                }}
+              >
+                + Create Subscriber Discount
+              </Link>
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                <thead>
+                  <tr style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", textAlign: "left", color: "#64748B", fontSize: "11px", textTransform: "uppercase" }}>
+                    <th style={{ padding: "12px 20px" }}>Customer</th>
+                    <th style={{ padding: "12px 20px" }}>Email</th>
+                    <th style={{ padding: "12px 20px" }}>Status</th>
+                    <th style={{ padding: "12px 20px" }}>Orders</th>
+                    <th style={{ padding: "12px 20px", textAlign: "right" }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {emailSubscribers.customers.map((c) => (
+                    <tr key={c.id} style={{ borderBottom: "1px solid #F1F5F9" }}>
+                      <td style={{ padding: "14px 20px", fontWeight: "700", color: "#0F172A" }}>{c.name}</td>
+                      <td style={{ padding: "14px 20px", color: "#475569" }}>{c.email || "—"}</td>
+                      <td style={{ padding: "14px 20px" }}>
+                        <span
+                          style={{
+                            padding: "4px 10px",
+                            borderRadius: "999px",
+                            fontSize: "11px",
+                            fontWeight: "700",
+                            background: c.isSubscribed ? "#ECFDF5" : "#F1F5F9",
+                            color: c.isSubscribed ? "#065F46" : "#64748B",
+                            border: c.isSubscribed ? "1px solid #A7F3D0" : "1px solid #CBD5E1",
+                          }}
+                        >
+                          {c.isSubscribed ? "Subscribed" : "Not subscribed"}
+                        </span>
+                      </td>
+                      <td style={{ padding: "14px 20px", color: "#0F172A" }}>{c.ordersCount}</td>
+                      <td style={{ padding: "14px 20px", textAlign: "right" }}>
+                        {!c.isSubscribed && c.email ? (
+                          <Form method="post" style={{ display: "inline" }}>
+                            <input type="hidden" name="intent" value="subscribe_customer" />
+                            <input type="hidden" name="customerId" value={c.id} />
+                            <button
+                              type="submit"
+                              disabled={isBusy}
+                              style={{
+                                background: "#0F172A",
+                                color: "#FFFFFF",
+                                border: "none",
+                                borderRadius: "6px",
+                                padding: "6px 12px",
+                                fontSize: "12px",
+                                fontWeight: "700",
+                                cursor: "pointer",
+                              }}
+                            >
+                              Mark Subscribed
+                            </button>
+                          </Form>
+                        ) : (
+                          <span style={{ color: "#059669", fontWeight: "700", fontSize: "12px" }}>Active</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* View 1: Subscribers & Recurring Orders (Screenshot 1) */}
         {currentTab === "subscribers" && (

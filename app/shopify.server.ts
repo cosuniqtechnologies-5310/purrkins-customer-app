@@ -22,6 +22,8 @@ const shopify = shopifyApp({
         "read_files",
         "write_files",
         "read_orders",
+        "read_discounts",
+        "write_discounts",
         "write_own_subscription_contracts",
         "read_own_subscription_contracts",
         "read_customer_payment_methods",

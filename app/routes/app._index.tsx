@@ -5,10 +5,11 @@ import { useAppBridge } from "@shopify/app-bridge-react";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { getStats, getUpcomingDeliveries, listSubscriptions, runSchedulerTick, syncShopifySubscriptionOrders } from "../utils/subscription.server";
-import { describeFrequency, WEEKDAY_NAMES, weekdayOf } from "../utils/subscription-schedule";
+import { describeFrequency } from "../utils/subscription-schedule";
+import { fetchEmailSubscribers, subscribeCustomerEmail } from "../utils/subscribers.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
 
   try {
@@ -17,7 +18,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     console.warn("Auto-sync error in app overview loader:", err);
   }
 
-  const [reviews, storeSettingRaw, subStats, activeSubsList, upcomingDeliveries] = await Promise.all([
+  const [reviews, storeSettingRaw, subStats, activeSubsList, upcomingDeliveries, emailSubscribers] = await Promise.all([
     prisma.review.findMany({
       where: { shop },
       orderBy: { createdAt: "desc" },
@@ -29,6 +30,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     getStats(shop),
     listSubscriptions(shop, { status: "ACTIVE", page: 1, pageSize: 5 }),
     getUpcomingDeliveries(shop, 14),
+    fetchEmailSubscribers(admin),
   ]);
 
   const storeSetting = storeSettingRaw || (await prisma.storeSetting.create({
@@ -55,14 +57,44 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     subStats,
     activeSubsList,
     upcomingDeliveries,
+    emailSubscribers,
   };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const shop = session.shop;
   const formData = await request.formData();
   const actionType = String(formData.get("actionType") || "");
+
+  if (actionType === "subscribe_customer") {
+    const customerId = String(formData.get("customerId") || "").trim();
+    if (!customerId) return { success: false, message: "Missing customer ID" };
+    try {
+      await subscribeCustomerEmail(admin, customerId);
+      return { success: true, message: "Customer marked as Subscribed in Shopify!" };
+    } catch (e: unknown) {
+      return { success: false, message: `Subscribe failed: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+
+  if (actionType === "subscribe_all_customers") {
+    try {
+      const summary = await fetchEmailSubscribers(admin);
+      const pending = summary.customers.filter((c) => !c.isSubscribed && c.email);
+      let updated = 0;
+      for (const c of pending) {
+        await subscribeCustomerEmail(admin, c.id);
+        updated++;
+      }
+      return {
+        success: true,
+        message: updated > 0 ? `Subscribed ${updated} customer(s) to email marketing!` : "All customers are already subscribed.",
+      };
+    } catch (e: unknown) {
+      return { success: false, message: `Bulk subscribe failed: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
 
   if (actionType === "run_scheduler") {
     try {
@@ -140,6 +172,7 @@ export default function HomeDashboard() {
     subStats,
     activeSubsList,
     upcomingDeliveries,
+    emailSubscribers,
   } = useLoaderData<typeof loader>();
 
   const fetcher = useFetcher<typeof action>();
@@ -174,11 +207,19 @@ export default function HomeDashboard() {
 
       <s-stack direction="block" gap="base">
         {/* Top Analytics Metrics Cards */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "16px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "16px" }}>
           <div style={kpiCardStyle}>
-            <div style={kpiLabelStyle}>Active Subscribers</div>
+            <div style={kpiLabelStyle}>Email Subscribers</div>
+            <div style={{ ...kpiValueStyle, color: "#008060" }}>{emailSubscribers.subscribedCount}</div>
+            <div style={kpiSubStyle}>
+              {emailSubscribers.totalCustomers} total customers ({emailSubscribers.unsubscribedCount} not subscribed)
+            </div>
+          </div>
+
+          <div style={kpiCardStyle}>
+            <div style={kpiLabelStyle}>Recurring Subscriptions</div>
             <div style={{ ...kpiValueStyle, color: "#000" }}>{subStats.counts["ACTIVE"] || 0}</div>
-            <div style={kpiSubStyle}>Total subscriptions: {subStats.total}</div>
+            <div style={kpiSubStyle}>Total recurring orders: {subStats.total}</div>
           </div>
 
           <div style={kpiCardStyle}>
@@ -202,6 +243,92 @@ export default function HomeDashboard() {
               {allReviewsCount} total ({publishedReviewsCount} published, {pendingReviewsCount} pending)
             </div>
           </div>
+        </div>
+
+        {/* SECTION 0: Email Subscribers & Discount Offer Quick Controls */}
+        <div style={cardStyle}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px", flexWrap: "wrap", gap: "10px" }}>
+            <div>
+              <h2 style={{ fontSize: "17px", fontWeight: "700", margin: "0 0 4px 0", color: "#202223" }}>
+                Store Email Subscribers ({emailSubscribers.subscribedCount} / {emailSubscribers.totalCustomers})
+              </h2>
+              <p style={{ fontSize: "13px", color: "#6d7175", margin: 0 }}>
+                Live customer email subscription status synced from Shopify Customers.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              {emailSubscribers.unsubscribedCount > 0 && (
+                <fetcher.Form method="post" style={{ margin: 0 }}>
+                  <input type="hidden" name="actionType" value="subscribe_all_customers" />
+                  <s-button type="submit" variant="secondary" loading={isBusy}>
+                    Subscribe All ({emailSubscribers.unsubscribedCount})
+                  </s-button>
+                </fetcher.Form>
+              )}
+              <s-button href="/app/discounts" variant="primary">
+                Create Discount Offer
+              </s-button>
+            </div>
+          </div>
+
+          {emailSubscribers.customers.length === 0 ? (
+            <div style={{ textAlign: "center", padding: "24px 16px", color: "#6d7175", background: "#f9fafb", borderRadius: "8px" }}>
+              {emailSubscribers.error
+                ? `Could not load customers: ${emailSubscribers.error}`
+                : "No customers found in Shopify yet."}
+            </div>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+                <thead>
+                  <tr style={{ borderBottom: "2px solid #e1e3e5", textAlign: "left", color: "#5c5f62", fontSize: "12px" }}>
+                    <th style={{ padding: "10px 8px" }}>CUSTOMER</th>
+                    <th style={{ padding: "10px 8px" }}>EMAIL</th>
+                    <th style={{ padding: "10px 8px" }}>EMAIL SUBSCRIPTION</th>
+                    <th style={{ padding: "10px 8px" }}>ORDERS</th>
+                    <th style={{ padding: "10px 8px", textAlign: "right" }}>ACTION</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {emailSubscribers.customers.slice(0, 10).map((c) => (
+                    <tr key={c.id} style={{ borderBottom: "1px solid #f1f2f3" }}>
+                      <td style={{ padding: "10px 8px", fontWeight: "700", color: "#202223" }}>{c.name}</td>
+                      <td style={{ padding: "10px 8px", color: "#6d7175" }}>{c.email || "—"}</td>
+                      <td style={{ padding: "10px 8px" }}>
+                        <span
+                          style={{
+                            padding: "3px 10px",
+                            borderRadius: "12px",
+                            fontSize: "11px",
+                            fontWeight: "700",
+                            background: c.isSubscribed ? "#e3f1df" : "#f1f2f3",
+                            color: c.isSubscribed ? "#108043" : "#6d7175",
+                            border: c.isSubscribed ? "1px solid #aee9d1" : "1px solid #d2d5d8",
+                          }}
+                        >
+                          {c.isSubscribed ? "● Subscribed" : "Not subscribed"}
+                        </span>
+                      </td>
+                      <td style={{ padding: "10px 8px", color: "#202223" }}>{c.ordersCount}</td>
+                      <td style={{ padding: "10px 8px", textAlign: "right" }}>
+                        {!c.isSubscribed && c.email ? (
+                          <fetcher.Form method="post" style={{ margin: 0, display: "inline" }}>
+                            <input type="hidden" name="actionType" value="subscribe_customer" />
+                            <input type="hidden" name="customerId" value={c.id} />
+                            <s-button type="submit" variant="secondary" loading={isBusy}>
+                              Mark Subscribed
+                            </s-button>
+                          </fetcher.Form>
+                        ) : (
+                          <span style={{ fontSize: "12px", color: "#108043", fontWeight: "600" }}>Active</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* SECTION 1: Subscription Management & Recurring Orders */}

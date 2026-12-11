@@ -7,7 +7,7 @@ embedded = true
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_app_proxy,write_products,write_customers,write_metaobjects,read_metaobject_definitions,read_files,write_files,read_orders,write_own_subscription_contracts,read_own_subscription_contracts,read_customer_payment_methods,write_purchase_options,read_purchase_options"
+scopes = "write_app_proxy,write_products,write_customers,write_metaobjects,read_metaobject_definitions,read_files,write_files,read_orders,read_discounts,write_discounts,write_own_subscription_contracts,read_own_subscription_contracts,read_customer_payment_methods,write_purchase_options,read_purchase_options"
 
 [product.metafields.app.demo_info]
 type = "single_line_text_field"

@@ -22,6 +22,7 @@ export default function App() {
           <s-link href="/app">Home</s-link>
           <s-link href="/app/subscriptions">Subscriptions</s-link>
           <s-link href="/app/subscriptions/plans">Plans</s-link>
+          <s-link href="/app/discounts">Discounts</s-link>
           <s-link href="/app/reviews">Reviews</s-link>
         </s-app-nav>
         <Outlet />
